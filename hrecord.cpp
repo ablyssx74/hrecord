@@ -12,6 +12,10 @@
 #include "eq.h" // the master equalizer ("eq", "eqband")
 #include <dlfcn.h> // dlsym() -- is_composited_desktop()
 #include <StorageKit.h>
+#include <Directory.h> // create_directory() -- StartUpdateHelper
+#include <Entry.h>
+#include <image.h>
+#include <fcntl.h>
 #include <Path.h> // BPath -- DetectRealtimeAudioSettings' own settings-dir resolution
 #include <FindDirectory.h> // find_directory()/B_USER_SETTINGS_DIRECTORY, same use
 #include <SupportKit.h>   // Pulls in system_time()
@@ -670,14 +674,8 @@ static void UpdateDirectCaptureGeometry(const direct_buffer_info& info, int mode
         return;
     }
 
-    // window_bounds is set by app_server on every non-STOP connection
-    // event (DirectWindowInfo::SetState(), confirmed by reading its
-    // actual source) -- no need to separately Lock()/Frame() this
-    // window to find its current on-screen position the way
-    // SetupDirectCapture()'s own initial setup does.
-    const uint8_t* desktopOrigin = (const uint8_t*)info.bits
-        - (size_t)info.window_bounds.top * info.bytes_per_row
-        - (size_t)info.window_bounds.left * bytesPerPixel;
+    // bits is the start of the screen's buffer (app_server gives the window's place separately, in window_bounds).
+    const uint8_t* desktopOrigin = (const uint8_t*)info.bits;
 
     g_directDesktopOrigin.store(desktopOrigin, std::memory_order_relaxed);
     g_directBytesPerRow.store(info.bytes_per_row, std::memory_order_relaxed);
@@ -893,12 +891,10 @@ static void DirectCaptureSegvHandler(int sig) {
 // first. Leaves every global above untouched (so g_directCaptureVerified
 // stays false) on any failure.
 static void SetupDirectCapture() {
-    // Borderless, tiny (4x4), pinned to the top-left corner -- it has to be
-    // a real, visible, on-screen window for DirectConnected() to hand back
-    // a usable buffer at all, so it can't be zero-sized or hidden, but kept
-    // this small it's a barely-visible 4x4 speck rather than a titled
-    // window sitting in the middle of whatever's being recorded.
-    BRect frame(0, 0, 3, 3);
+    // Borderless, tiny (4x4) and far off the screen: it is only there for the buffer pointer, which is the whole screen's
+    // wherever the window is. (In the screen's corner it showed as a white dot, in the recording too; just off the screen,
+    // as one in the Workspaces replicant, which draws windows shrunk.)
+    BRect frame(-4000, -4000, -3997, -3997);
     g_directCaptureWindow = new DirectCaptureWindow(frame);
 
     if (!g_directCaptureWindow->SupportsWindowMode()) {
@@ -959,17 +955,11 @@ static void SetupDirectCapture() {
         return;
     }
 
-    // window_bounds is set by app_server on every non-STOP connection
-    // event (DirectWindowInfo::SetState(), confirmed by reading its
-    // actual source) -- already part of the snapshot above, so no need to
-    // separately Lock()/Frame() this window to find its current on-screen
-    // position.
-    const uint8_t* desktopOrigin = (const uint8_t*)info.bits
-        - (size_t)info.window_bounds.top * info.bytes_per_row
-        - (size_t)info.window_bounds.left * bytesPerPixel;
+    // bits is the start of the screen's buffer (app_server gives the window's place separately, in window_bounds).
+    const uint8_t* desktopOrigin = (const uint8_t*)info.bits;
 
     // The actual safety test: read one pixel well outside this window's own
-    // tiny (4x4, top-left corner) bounds -- the screen's own center, so
+    // tiny (4x4, off the screen) bounds -- the screen's own center, so
     // this stays a meaningful test regardless of screen resolution -- and
     // compare it against a BScreen::ReadBitmap() of that same screen point.
     BScreen screen;
@@ -4755,8 +4745,23 @@ static size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* use
     return size * nmemb;
 }
 
-// Runs in a background thread: fetches the latest published VERSION file and
-// notifies the user if it differs from the version baked into this binary.
+// A newer version, as the background check found it; written by that thread, read once it has ended.
+static char g_newerVersion[32] = "";
+
+// Whether version `other` ("v1.17.5") comes after version `own`; text that is not a version does not.
+static bool IsNewerVersion(const char* other, const char* own) {
+    int a[3], b[3];
+    if (sscanf(other, "v%d.%d.%d", &a[0], &a[1], &a[2]) != 3 || sscanf(own, "v%d.%d.%d", &b[0], &b[1], &b[2]) != 3)
+        return false;
+    for (int i = 0; i < 3; i++) {
+        if (a[i] != b[i])
+            return a[i] > b[i];
+    }
+    return false;
+}
+
+// Runs in a background thread: fetches the latest published VERSION file and notes it if it is newer than the one baked
+// into this binary. OfferUpdate() tells the user, once the recording is over.
 static int32 BackgroundUpdateChecker(void* data) {
     const char* targetUrl = "https://raw.githubusercontent.com/ablyssx74/hrecord/refs/heads/main/VERSION";
     const char* localVersion = HRECORD_VERSION; // from the VERSION file (see the Makefile)
@@ -4778,17 +4783,82 @@ static int32 BackgroundUpdateChecker(void* data) {
     BString remoteVersion(response.c_str());
     remoteVersion.Trim();
 
-    if (remoteVersion.Length() > 0 && remoteVersion != localVersion) {
-        BNotification notification(B_INFORMATION_NOTIFICATION);
-        notification.SetGroup("hrecord");
-        notification.SetTitle("Update Available");
-        BString content;
-        content << "A newer version of hrecord is available! (" << remoteVersion << ")";
-        notification.SetContent(content);
-        notification.Send();
-    }
+    if (remoteVersion.Length() < (int32)sizeof(g_newerVersion) && IsNewerVersion(remoteVersion.String(), localVersion))
+        strlcpy(g_newerVersion, remoteVersion.String(), sizeof(g_newerVersion));
 
     return 0;
+}
+
+// The download window's program, next to this one (a build that is not installed) or among the installed data; run as a copy
+// from the cache folder, as the installed one is replaced along with the rest of the package. false: it could not be started.
+static bool StartUpdateHelper(const char* newVersion) {
+    BString helper;
+    const directory_which places[] = { B_USER_DATA_DIRECTORY, B_SYSTEM_DATA_DIRECTORY };
+    image_info image;
+    int32 cookie = 0;
+    while (get_next_image_info(B_CURRENT_TEAM, &cookie, &image) == B_OK) {
+        if (image.type != B_APP_IMAGE)
+            continue;
+        BPath own(image.name), folder;
+        if (own.GetParent(&folder) == B_OK && folder.Append("hrecordUpdateHelper") == B_OK && BEntry(folder.Path()).Exists())
+            helper = folder.Path();
+        break;
+    }
+    for (directory_which which : places) {
+        BPath path;
+        if (helper.Length() == 0 && find_directory(which, &path) == B_OK
+            && path.Append("hrecord/hrecordUpdateHelper") == B_OK && BEntry(path.Path()).Exists())
+            helper = path.Path();
+    }
+    BPath cache;
+    if (helper.Length() == 0 || find_directory(B_USER_CACHE_DIRECTORY, &cache) != B_OK || cache.Append("hrecord") != B_OK
+        || create_directory(cache.Path(), 0755) != B_OK || cache.Append("hrecordUpdateHelper") != B_OK
+        || helper.FindFirst('\'') >= 0 || strchr(cache.Path(), '\'') != nullptr)
+        return false;
+    // (an earlier one may still be open: then the copy fails, and that one is the window the user sees)
+    BString copy("cp -a '");
+    copy << helper << "' '" << cache.Path() << "' 2>/dev/null";
+    system(copy.String());
+    if (!BEntry(cache.Path()).Exists())
+        return false;
+    const pid_t child = fork();
+    if (child < 0)
+        return false;
+    if (child == 0) {
+        // on its own: it outlives hrecord, and holds none of the pipes the mixer reads
+        setsid();
+        const int nothing = open("/dev/null", O_RDWR);
+        for (int fd = 0; fd < 3; fd++)
+            dup2(nothing, fd);
+        for (int fd = 3; fd < 1024; fd++)
+            close(fd);
+        execl(cache.Path(), cache.Path(), newVersion, HRECORD_VERSION, (char*)NULL);
+        _exit(127);
+    }
+    return true;
+}
+
+// After a recording: the download window for a newer version, or where it cannot be started, a notification. Once a run.
+static void OfferUpdate(thread_id check) {
+    static bool offered = false;
+    if (offered)
+        return;
+    status_t result;
+    // (a recording of a few seconds may end before GitHub has answered: it is waited for a moment)
+    if (check >= 0 && wait_for_thread_etc(check, B_RELATIVE_TIMEOUT, 3000000, &result) == B_TIMED_OUT)
+        return;
+    if (g_newerVersion[0] == '\0')
+        return;
+    offered = true;
+    if (StartUpdateHelper(g_newerVersion))
+        return;
+    BNotification notification(B_INFORMATION_NOTIFICATION);
+    notification.SetGroup("hrecord");
+    notification.SetTitle("Update Available");
+    BString content;
+    content << "A newer version of hrecord is available! (" << g_newerVersion << ")";
+    notification.SetContent(content);
+    notification.Send();
 }
 
 // One recording: the screen and/or the sound to a file (and, with --stream, to a server). Without --standby this is the whole
@@ -5271,11 +5341,12 @@ static int RunRecording(const RecordingSetup& setup) {
     bigtime_t recordingStartTime = system_time();
     AVPacket* pkt = av_packet_alloc();
 
+    static bool updateCheckStarted = false;
+    static thread_id updateCheckThread = -1;
     {
-        static bool updateCheckStarted = false;
         if (!updateCheckStarted) {
             updateCheckStarted = true;
-            thread_id updateCheckThread = spawn_thread(BackgroundUpdateChecker,
+            updateCheckThread = spawn_thread(BackgroundUpdateChecker,
                 "hrecord_update_checker", B_LOW_PRIORITY, nullptr);
             if (updateCheckThread >= 0)
                 resume_thread(updateCheckThread);
@@ -5945,6 +6016,9 @@ static int RunRecording(const RecordingSetup& setup) {
     avformat_free_context(fmtCtx);
 
     std::cout << "[+] Output written to '" << output_filename << "' successfully!" << std::endl;
+
+    // (now, so that no window of it is in the recording)
+    OfferUpdate(updateCheckThread);
 
     return 0;
 }

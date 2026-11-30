@@ -118,13 +118,23 @@ hrecord.o: VERSION window_capture.h cursor_overlay.h eq.h
 
 # Deep system cleaning target
 clean:
-	rm -f *.o stream/*.o *.rsrc *.version.rdef *.hpkg $(GUI_TARGET) hrecord_mixer hrecord_tray stream/hrecord_x264 
+	rm -f *.o stream/*.o *.rsrc *.version.rdef *.hpkg $(GUI_TARGET) hrecord_mixer hrecord_tray hrecordUpdateHelper stream/hrecord_x264 
 	rm -rf build
 
 
 
 
-release: all gui stream-release
+# The download window for a newer version (started by hrecord after a recording)
+UPDATE_TARGET = hrecordUpdateHelper
+
+$(UPDATE_TARGET): update_helper.cpp update_helper.rdef
+	$(CXX) -std=c++17 -O2 -Wall $(INCLUDES) -I/boot/system/develop/headers/private/interface \
+		-I/boot/system/develop/headers/private/shared -o $(UPDATE_TARGET) update_helper.cpp $(LIB_PATH) -lbe -lshared -lcurl
+	rc -o update_helper.rsrc update_helper.rdef
+	xres -o $(UPDATE_TARGET) update_helper.rsrc
+	mimeset -f $(UPDATE_TARGET)
+
+release: all gui $(UPDATE_TARGET) stream-release
 	@[ -n "$(PACKAGE_DIR)" ] || { echo "PACKAGE_DIR is undefined"; exit 1; }
 	rm -rf "./$(PACKAGE_DIR)"
 	mkdir -p $(PACKAGE_DIR)
@@ -133,6 +143,8 @@ release: all gui stream-release
 	cp $(GUI_TARGET) $(PACKAGE_DIR)/bin/$(GUI_TARGET)
 	mkdir -p $(PACKAGE_DIR)/apps $(PACKAGE_DIR)/data/deskbar/menu/Applications
 	cp hrecord_mixer $(PACKAGE_DIR)/apps/hrecord_mixer
+	mkdir -p $(PACKAGE_DIR)/data/hrecord
+	cp $(UPDATE_TARGET) $(PACKAGE_DIR)/data/hrecord/$(UPDATE_TARGET)
 	mkdir -p $(PACKAGE_DIR)/add-ons/hrecord
 	cp hrecord_tray $(PACKAGE_DIR)/add-ons/hrecord/hrecord_tray
 	ln -s ../../../../apps/hrecord_mixer "$(PACKAGE_DIR)/data/deskbar/menu/Applications/hRecord Mixer"
