@@ -65,6 +65,7 @@
 #include "tray.h"
 #include "eq.h"
 #include "addon_window.h"
+#include "update_check.h"
 
 
 static const char* kAppSignature = HRECORD_MIXER_SIGNATURE;
@@ -109,6 +110,7 @@ enum {
 	kMsgEqPreset		= 'eqp!',
 	kMsgAddonAnswer		= 'ada!',		// the answer to "download the add-on?"
 	kMsgAddonDownload	= 'adl!',		// open the download window
+	kMsgUpdateFound		= 'upd!',		// a newer hrecord is published: "version"
 	kMsgMixerMenu		= 'mxmn',		// a right click in the audio mixer: "where" (on the screen)
 	kMsgMixerColumns	= 'mxco',
 	kMsgMixerRows		= 'mxro'
@@ -2046,6 +2048,30 @@ private:
 };
 
 
+// A little after the mixer opens, a thread of its own looks for a newer hrecord (hrecord may not run at all: the mixer can
+// be started on its own) and tells the window.
+struct UpdateWatch {
+	BMessenger window;
+};
+
+
+static int32
+MixerUpdateCheck(void* data)
+{
+	UpdateWatch* watch = (UpdateWatch*)data;
+	// (the window first, and the network after it)
+	snooze(4000000);
+	char version[32] = "";
+	if (HrecordNewerVersion(version, sizeof(version))) {
+		BMessage found(kMsgUpdateFound);
+		found.AddString("version", version);
+		watch->window.SendMessage(&found);
+	}
+	delete watch;
+	return 0;
+}
+
+
 class MixerWindow : public BWindow {
 public:
 	MixerWindow()
@@ -2057,6 +2083,15 @@ public:
 		fTick(NULL)
 	{
 		fStreamConfig.Load();
+		{
+			UpdateWatch* watch = new UpdateWatch;
+			watch->window = BMessenger(this);
+			thread_id check = spawn_thread(MixerUpdateCheck, "hrecord_update_checker", B_LOW_PRIORITY, watch);
+			if (check >= 0)
+				resume_thread(check);
+			else
+				delete watch;
+		}
 
 		// the controls
 		fRecord = new FlatButton("record", "Start Recording", new BMessage(kMsgRecord), theme::kDock, theme::kAccent);
@@ -2609,6 +2644,27 @@ public:
 					window->Show();
 				}
 				break;
+			case kMsgUpdateFound:
+			{
+				// (once a run; not in the middle of a recording: a little later then)
+				static bool offered = false;
+				static BMessageRunner* retry = NULL;
+				const char* version = NULL;
+				if (offered || message->FindString("version", &version) != B_OK)
+					break;
+				if (fRecording) {
+					delete retry;
+					retry = new BMessageRunner(BMessenger(this), message, 20000000, 1);
+					break;
+				}
+				offered = true;
+				if (!HrecordStartUpdateHelper(version)) {
+					BString text("A newer version of hrecord is available: ");
+					text << version;
+					SetStatus(text.String());
+				}
+				break;
+			}
 			case kMsgAddonInstalled:
 				RefreshStream();
 				if (fStreamAddon && !fRecording) {
