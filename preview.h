@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <vector>
 
 #include "cursor_overlay.h"
 #include "window_capture.h"
@@ -181,6 +182,41 @@ private:
 		return bitmap;
 	}
 
+	// Reads a part of the screen into "pixels" (a picture of the whole screen), a few rows at a time. Without a compositor the
+	// screen is read from the video card's memory, which can be very slow (400 ms for 1920x1080 on one), and app_server holds
+	// the mouse pointer still for as long as one read lasts: so each read is short, with a pause as long after it. The pointer
+	// is taken out where the driver has it in the screen's memory (it moves while the parts are read). False when the picture
+	// is not wanted any more, with "error" left B_OK, or could not be read.
+	bool _ReadInParts(BScreen& screen, std::vector<uint8>& pixels, int32 screenWidth, int32 screenHeight, BRect part,
+		int32 shown, PointerEraser& eraser, status_t& error)
+	{
+		const int32 kRows = 8;
+		const int32 left = (int32)part.left, top = (int32)part.top;
+		const int32 right = (int32)part.right + 1, bottom = (int32)part.bottom + 1;
+		const int32 bytesPerRow = screenWidth * 4;
+		pixels.resize((size_t)bytesPerRow * screenHeight);
+		BBitmap rows(BRect(0, 0, right - left - 1, kRows - 1), B_RGB32);
+		error = rows.InitCheck();
+		for (int32 y = top; error == B_OK && y < bottom; y += kRows) {
+			if (fQuit || source.load() != shown || !enabled || !visible || recording)
+				return false;
+			const int32 end = std::min(y + kRows, bottom);
+			bigtime_t took = 0;
+			eraser.Around(pixels.data(), bytesPerRow, screenWidth, screenHeight, left, y, right, end, [&]() {
+				BRect area(left, y, right - 1, end - 1);
+				const bigtime_t began = system_time();
+				error = screen.ReadBitmap(&rows, false, &area);
+				took = system_time() - began;
+				for (int32 row = y; error == B_OK && row < end; row++) {
+					memcpy(pixels.data() + (size_t)row * bytesPerRow + (size_t)left * 4,
+						(const uint8*)rows.Bits() + (size_t)(row - y) * rows.BytesPerRow(), (size_t)(right - left) * 4);
+				}
+			});
+			snooze(std::min((bigtime_t)8000, took));
+		}
+		return error == B_OK;
+	}
+
 	void _Send(BBitmap* bitmap, const char* note)
 	{
 		BMessage message(kMsgPreview);
@@ -200,11 +236,14 @@ private:
 		ScreenFollower follower;
 		PictureOrigin origin;
 		PointerEraser eraser;
+		std::vector<uint8> pixels;		// the screen as read without a compositor
 		while (!fQuit) {
 			const int32 shown = source.load();
 			if (!enabled || !visible || shown == kSourceAudioOnly || pending) {
-				if (!enabled || !visible || shown == kSourceAudioOnly)
+				if (!enabled || !visible || shown == kSourceAudioOnly) {
 					follower.Stop();
+					eraser.Stop();
+				}
 				_Wait(100000, shown);
 				continue;
 			}
@@ -275,6 +314,20 @@ private:
 				_Wait(1000000, shown);
 				continue;
 			}
+			const char* note = shown >= 0 ? "Seen from the screen: what covers the window is recorded too." : "";
+			if (!composited) {
+				status_t error;
+				if (_ReadInParts(screen, pixels, screenWidth, screenHeight, part, shown, eraser, error)) {
+					const uint8* first = pixels.data() + (size_t)part.top * screenWidth * 4 + (size_t)part.left * 4;
+					_Send(_AddCursor(_Shrink(first, screenWidth * 4, part.IntegerWidth() + 1, part.IntegerHeight() + 1), part),
+						note);
+					_Wait(500000, shown);
+				} else if (error != B_OK) {
+					_Send(NULL, "No preview of this screen.");
+					_Wait(1000000, shown);
+				}
+				continue;
+			}
 			BBitmap* whole = NULL;
 			if (screen.GetBitmap(&whole, false, &part) == B_OK && whole != NULL
 				&& (whole->ColorSpace() == B_RGB32 || whole->ColorSpace() == B_RGBA32)) {
@@ -287,7 +340,7 @@ private:
 					eraser.Erase((uint8*)whole->Bits(), whole->BytesPerRow(), w, h, part.LeftTop());
 				_Send(_AddCursor(_Shrink((const uint8*)whole->Bits(), whole->BytesPerRow(), w, h),
 						BRect(part.left, part.top, part.left + w - 1, part.top + h - 1)),
-					shown >= 0 ? "Seen from the screen: what covers the window is recorded too." : "");
+					note);
 			} else
 				_Send(NULL, "No preview of this screen.");
 			delete whole;
