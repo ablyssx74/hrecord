@@ -63,6 +63,7 @@
 #include "mixer_widgets.h"
 #include "preview.h"
 #include "tray.h"
+#include "quiet_stderr.h"
 #include "eq.h"
 #include "addon_window.h"
 #include "update_check.h"
@@ -561,6 +562,10 @@ private:
 			while ((newline = pending.find('\n')) != std::string::npos) {
 				std::string line = pending.substr(0, newline);
 				pending.erase(0, newline + 1);
+				// (on a 32-bit Haiku a program of the newer compiler tries the system's control look, SnakeTracker's, which is built
+				// with the old one and cannot be loaded into it; Haiku's own look is used, and the loader says so on stderr)
+				if (line.compare(0, 16, "resolve symbol \"") == 0 && line.find("ControlLook") != std::string::npos)
+					continue;
 				BMessage message(kMsgLine);
 				message.AddString("line", line.c_str());
 				self->fTarget.SendMessage(&message);
@@ -3596,7 +3601,9 @@ private:
 int
 main()
 {
+	QuietStderr quietStderr;
 	MixerApp app;
+	quietStderr.Restore();
 	app.Run();
 	return 0;
 }

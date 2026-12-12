@@ -4,6 +4,7 @@
  */
 
 #include <InterfaceKit.h> // Pulls in BApplication, BScreen, BBitmap
+#include "quiet_stderr.h"
 #include <DirectWindow.h> // BDirectWindow -- see --direct-tiled-capture/SetupDirectCapture()
 #include <WindowInfo.h> // Private Window Kit API -- see EnumerateVisibleWindows()
 #include <AppServerLink.h> // Private: the screen observer of a composited desktop (RenkuOS) -- see SetupScreenObserver()
@@ -6459,7 +6460,9 @@ int main(int argc, char* argv[]) {
     signal(SIGTERM, signalHandler);
 
     // 3. Initialize Haiku Application Context
+    QuietStderr quietStderr;
     BApplication haikuApp("application/x-vnd.hrecord");
+    quietStderr.Restore();
 
     if (g_control && !stopRequested)
         std::thread(ControlLoop).detach();
