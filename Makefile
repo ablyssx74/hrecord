@@ -146,6 +146,10 @@ release: all gui $(UPDATE_TARGET) stream-release
 	mkdir -p $(PACKAGE_DIR)/data/hrecord
 	cp $(UPDATE_TARGET) $(PACKAGE_DIR)/data/hrecord/$(UPDATE_TARGET)
 	mkdir -p $(PACKAGE_DIR)/add-ons/hrecord
+	@# (the Deskbar is a gcc 2 program: an item linked to the newer libstdc++ cannot be loaded into it, "Could not resolve symbol
+	@# ___tls_get_addr", and the tray icon is not added. A leftover built with the newer compiler is caught here.)
+	@if [ "$(UNAME_M)" = "BePC" ] && objdump -p hrecord_tray | grep -q "libstdc++.so.6"; then \
+		echo "hrecord_tray is linked to libstdc++.so.6: it was not built with the gcc 2 compiler (make clean, then again)"; exit 1; fi
 	cp hrecord_tray $(PACKAGE_DIR)/add-ons/hrecord/hrecord_tray
 	ln -s ../../../../apps/hrecord_mixer "$(PACKAGE_DIR)/data/deskbar/menu/Applications/hRecord Mixer"
 	package create -C $(PACKAGE_DIR) $(GUI_TARGET)-$(VERSION)-1-$(ARCH).hpkg	
