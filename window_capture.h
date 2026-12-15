@@ -2,6 +2,10 @@
 #ifndef HRECORD_WINDOW_CAPTURE_H
 #define HRECORD_WINDOW_CAPTURE_H
 
+#ifdef HRECORD_VITRUVIAN
+#include "compat-vitruvian/vitruvian_window_capture.h"
+#else
+
 #include <AppServerLink.h>	// private: the request below
 #include <Bitmap.h>
 #include <InterfaceDefs.h>
@@ -218,5 +222,6 @@ private:
 	BPoint		fCandidate;
 };
 
+#endif	// HRECORD_VITRUVIAN
 
 #endif	// HRECORD_WINDOW_CAPTURE_H

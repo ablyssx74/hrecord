@@ -1,0 +1,62 @@
+#!/bin/sh
+# Builds hrecord_<version>_amd64.deb and hrecord-stream_<version>_amd64.deb (run make -f Makefile.vitruvian first).
+# The folders it assembles the packages in are left in /tmp.
+set -e
+cd "$(dirname "$0")"
+ver=$(tr -d 'v \r\n' < VERSION)-1
+vos=$(dpkg-query -W -f='${Version}' vos)
+
+# ---- hrecord: the recorder and its mixer window ----
+root=$(mktemp -d)
+chmod 755 "$root"
+mkdir -p "$root/DEBIAN" "$root/system/apps/hrecord" "$root/usr/share/doc/hrecord" "$root/usr/bin"
+install -m 755 out-vitruvian/hrecord "$root/system/apps/hrecord/hrecord"
+install -m 755 out-vitruvian/hrecord_mixer "$root/system/apps/hrecord/hrecord_mixer"
+ln -s /system/apps/hrecord/hrecord "$root/usr/bin/hrecord"
+cp LICENSE readme.md "$root/usr/share/doc/hrecord/"
+cat > "$root/DEBIAN/postinst" <<'END'
+#!/bin/sh
+# a .deb carries no file attributes, and icons and signatures are looked up in them: copied from the resources
+for f in hrecord hrecord_mixer; do
+	resattr -O -o /system/apps/hrecord/$f /system/apps/hrecord/$f || true
+	mimeset -f /system/apps/hrecord/$f || true
+done
+END
+chmod 755 "$root/DEBIAN/postinst"
+# the entry in the Deskbar's Applications menu
+mkdir -p "$root/system/data/deskbar/menu/Applications"
+ln -s /system/apps/hrecord/hrecord_mixer "$root/system/data/deskbar/menu/Applications/hRecord Mixer"
+cat > "$root/DEBIAN/control" <<EOC
+Package: hrecord
+Version: $ver
+Architecture: amd64
+Maintainer: ablyssx74 <noreply@users.noreply.github.com>
+Depends: vos (= $vos), libavformat61, libavcodec61, libavutil59, libswscale8, libswresample5, pipewire-bin
+Recommends: hrecord-stream
+Section: video
+Priority: optional
+Description: hrecord and hrecord_mixer, a screen and sound recorder, for Vitruvian
+ Records the screen (MJPEG) and the sound of the desktop (Vorbis, from PipeWire) into a Matroska file, or the sound alone. The
+ mixer window has the level meters, volume, balance, mute, an equalizer, a limiter, a live preview and the Stream live button.
+EOC
+dpkg-deb --root-owner-group --build "$root" "hrecord_${ver}_amd64.deb"
+
+# ---- hrecord-stream: the H.264 encoder that streaming loads (GPL, built on x264) ----
+root=$(mktemp -d)
+chmod 755 "$root"
+mkdir -p "$root/DEBIAN" "$root/usr/lib/hrecord" "$root/usr/share/doc/hrecord-stream"
+install -m 755 out-vitruvian/hrecord_x264.so "$root/usr/lib/hrecord/hrecord_x264.so"
+cp stream/README.md "$root/usr/share/doc/hrecord-stream/"
+cat > "$root/DEBIAN/control" <<EOC
+Package: hrecord-stream
+Version: $ver
+Architecture: amd64
+Maintainer: ablyssx74 <noreply@users.noreply.github.com>
+Depends: hrecord (>= $ver), libx264-164
+Section: video
+Priority: optional
+Description: Live streaming (H.264 encoder) for hrecord on Vitruvian
+ The H.264 add-on that hrecord loads for Stream live, to RTMP and RTSP servers, on a computer without an NVIDIA card (with one,
+ hrecord uses the card's own encoder and needs no add-on). It is GPL because it is built on x264.
+EOC
+dpkg-deb --root-owner-group --build "$root" "hrecord-stream_${ver}_amd64.deb"

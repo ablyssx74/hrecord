@@ -281,3 +281,11 @@ tapping) built on groundwork the author laid earlier while porting
 interface) to Haiku, a project developed with help from Google AI. That
 prior hands-on experience with `BMediaRoster`/`BBufferConsumer`/node
 lifecycle behavior informed how hrecord's own audio tapping was designed.
+
+## On Vitruvian
+
+The `vitruvian` branch builds hrecord and hrecord_mixer for Vitruvian (`make -f Makefile.vitruvian`, then `./package-vitruvian.sh`
+for the two debs). The recorder there is `hrecord_vitruvian.cpp`: the sound of the desktop comes from PipeWire (one source),
+the screen from the main monitor (`--all-monitors` for both), and the video goes through the NVIDIA encoder (NVENC) when there is
+one, otherwise MJPEG for the file and the x264 add-on (package `hrecord-stream`) for the stream. There are no per-program
+channels, Nodes page, window source or tray item. `HRECORD_NO_NVENC=1` turns the NVIDIA encoder off.

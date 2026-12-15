@@ -4,11 +4,18 @@
 #include "hrecord_stream.h"
 #include "hrecord_x264.h"
 
-#include <FindDirectory.h>
 #include <OS.h>
+#ifdef HRECORD_VITRUVIAN
+#include <dlfcn.h>
+#else
+#include <FindDirectory.h>
 #include <Path.h>
 #include <image.h>
+#endif
 #include <unistd.h>
+#ifdef HRECORD_VITRUVIAN
+#include "../nvenc_backend.h"
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -39,7 +46,12 @@ const int kMaxQueuedFrames = 4;
 
 // The entry points of the add-on, found by name.
 struct Addon {
+#ifdef HRECORD_VITRUVIAN
+	void*		handle = nullptr;
+	int			image = -1;		// (0: loaded)
+#else
 	image_id	image = -1;
+#endif
 	int			(*apiVersion)(void) = nullptr;
 	const char*	(*version)(void) = nullptr;
 	void*		(*open)(int, int, int, int, int, const char*, int, const uint8_t**, int*) = nullptr;
@@ -77,6 +89,20 @@ FileExists(const std::string& path)
 std::string
 FindAddonFile()
 {
+#ifdef HRECORD_VITRUVIAN
+	// (a Linux library, in /usr/lib/hrecord; a copy in the user's own folder comes first)
+	std::vector<std::string> folders;
+	const char* home = getenv("HOME");
+	if (home != nullptr && home[0] != 0)
+		folders.push_back(std::string(home) + "/config/non-packaged/add-ons/hrecord");
+	folders.push_back("/usr/lib/hrecord");
+	for (size_t i = 0; i < folders.size(); i++) {
+		std::string file = folders[i] + "/hrecord_x264.so";
+		if (FileExists(file))
+			return file;
+	}
+	return "";
+#else
 	// The same folder is meant everywhere ("add-ons/hrecord"), but a program built for Haiku's secondary architecture is told by
 	// find_directory() to look in an "x86" subfolder of the add-ons folders, while the packages put the add-on in the plain one. So both.
 	std::vector<std::string> folders;
@@ -100,13 +126,31 @@ FindAddonFile()
 			return file;
 	}
 	return "";
+#endif
 }
+
 
 bool
 LoadAddon(std::string* error)
 {
 	if (gAddon.image >= 0)
 		return true;
+#ifdef HRECORD_VITRUVIAN
+	// the graphics card's own encoder when there is one (an NVIDIA card); else the x264 add-on below
+	if (Nvenc::Available()) {
+		Addon card;
+		card.image = 0;
+		card.apiVersion = []() -> int { return HRECORD_X264_API_VERSION; };
+		card.version = []() -> const char* { return "NVIDIA NVENC"; };
+		card.open = Nvenc::StreamOpen;
+		card.encode = Nvenc::StreamEncode;
+		card.flush = Nvenc::StreamFlush;
+		card.close = Nvenc::StreamClose;
+		gAddon = card;
+		gAddonPath = "NVENC";
+		return true;
+	}
+#endif
 	std::string file = FindAddonFile();
 	if (file.empty()) {
 		if (error)
@@ -114,6 +158,26 @@ LoadAddon(std::string* error)
 				"https://github.com/ablyssx74/hrecord/releases";
 		return false;
 	}
+#ifdef HRECORD_VITRUVIAN
+	void* handle = dlopen(file.c_str(), RTLD_NOW);
+	if (handle == nullptr) {
+		if (error)
+			*error = std::string("The H.264 add-on could not be loaded (") + file + "): " + dlerror();
+		return false;
+	}
+	Addon addon;
+	addon.handle = handle;
+	addon.image = 0;
+	*(void**)&addon.apiVersion = dlsym(handle, "hrx264_api_version");
+	*(void**)&addon.version = dlsym(handle, "hrx264_version");
+	*(void**)&addon.open = dlsym(handle, "hrx264_open");
+	*(void**)&addon.encode = dlsym(handle, "hrx264_encode");
+	*(void**)&addon.flush = dlsym(handle, "hrx264_flush");
+	*(void**)&addon.close = dlsym(handle, "hrx264_close");
+	bool ok = addon.apiVersion && addon.version && addon.open && addon.encode && addon.flush && addon.close;
+	if (!ok || addon.apiVersion() != HRECORD_X264_API_VERSION) {
+		dlclose(handle);
+#else
 	image_id image = load_add_on(file.c_str());
 	if (image < 0) {
 		if (error)
@@ -130,6 +194,7 @@ LoadAddon(std::string* error)
 		&& get_image_symbol(image, "hrx264_close", B_SYMBOL_TYPE_TEXT, (void**)&addon.close) == B_OK;
 	if (!ok || addon.apiVersion() != HRECORD_X264_API_VERSION) {
 		unload_add_on(image);
+#endif
 		if (error)
 			*error = "The H.264 add-on (" + file + ") is not the version this hrecord needs.";
 		return false;
@@ -374,6 +439,17 @@ Destroy(Stream* s)
 bool
 StreamAddonAvailable(std::string* path, std::string* version)
 {
+#ifdef HRECORD_VITRUVIAN
+	if (Nvenc::Available()) {
+		if (path != nullptr)
+			*path = "NVENC";
+		if (version != nullptr) {
+			std::string ignored;
+			*version = LoadAddon(&ignored) ? gAddon.version() : "";
+		}
+		return true;
+	}
+#endif
 	std::string file = FindAddonFile();
 	if (file.empty())
 		return false;

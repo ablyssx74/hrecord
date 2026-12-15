@@ -25,9 +25,11 @@
 #include <File.h>
 #include <MenuItem.h>
 #include <ListView.h>
+#ifndef HRECORD_VITRUVIAN
 #include <MediaDefs.h>
 #include <MediaNode.h>
 #include <MediaRoster.h>
+#endif
 #include <Message.h>
 #include <MessageRunner.h>
 #include <Messenger.h>
@@ -65,8 +67,15 @@
 #include "tray.h"
 #include "quiet_stderr.h"
 #include "eq.h"
+#ifndef HRECORD_VERSION
+#define HRECORD_VERSION "v0"
+#endif
+#ifdef HRECORD_VITRUVIAN
+static const uint32 kMsgAddonInstalled = 'adin';
+#else
 #include "addon_window.h"
 #include "update_check.h"
+#endif
 
 
 static const char* kAppSignature = HRECORD_MIXER_SIGNATURE;
@@ -102,6 +111,7 @@ enum {
 	kMsgSourceList		= 'wls!',
 	kMsgPreviewToggle	= 'pvt!',
 	kMsgDebug			= 'dbg!',
+	kMsgAbout			= 'abt!',
 	kMsgShowMixer		= 'smx!',
 	kMsgSourceByName	= 'sbn!',
 	kMsgEqOpen			= 'eqo!',		// the EQ button
@@ -588,7 +598,11 @@ private:
 					return path.Path();
 			}
 		}
+		#ifdef HRECORD_VITRUVIAN
+		return "/system/apps/hrecord/hrecord";
+#else
 		return "/boot/system/bin/hrecord";
+#endif
 	}
 
 	pid_t		fPid;
@@ -969,6 +983,22 @@ private:
 // connections between them as lines (what Cortex shows). A box can be selected for what can be done with it.
 // ---------------------------------------------------------------------------------------------------------------
 
+#ifdef HRECORD_VITRUVIAN
+// On Vitruvian the sound of the desktop is one source (PipeWire's), so there are no programs to connect and no Nodes page.
+enum {
+	kMsgNodeCommand		= 'ncm!',
+	kMsgHubToggle		= 'hbt!'
+};
+
+class NodesTab : public BView {
+public:
+	NodesTab(BMessenger, StreamConfig*) : BView("Nodes", 0) {}
+	void SetEngineReady(bool) {}
+	void ApplyDebug() {}
+	void ClickByName(const char*, int) {}
+	virtual void MessageReceived(BMessage* message) { BView::MessageReceived(message); }
+};
+#else
 static const int32 kHrecordKey = -100;			// hrecord's taps and its playback, together
 static const int32 kSinkOffset = 1000000;		// the output half of a device that is also an input (the sound hardware)
 
@@ -1897,6 +1927,8 @@ GraphCanvas::MouseDown(BPoint where)
 }
 
 
+#endif	// !HRECORD_VITRUVIAN
+
 // ---------------------------------------------------------------------------------------------------------------
 // The window
 // ---------------------------------------------------------------------------------------------------------------
@@ -2060,6 +2092,7 @@ struct UpdateWatch {
 };
 
 
+#ifndef HRECORD_VITRUVIAN
 static int32
 MixerUpdateCheck(void* data)
 {
@@ -2075,6 +2108,7 @@ MixerUpdateCheck(void* data)
 	delete watch;
 	return 0;
 }
+#endif
 
 
 class MixerWindow : public BWindow {
@@ -2088,6 +2122,10 @@ public:
 		fTick(NULL)
 	{
 		fStreamConfig.Load();
+#ifdef HRECORD_VITRUVIAN
+		fStreamConfig.debug = false;
+#endif
+#ifndef HRECORD_VITRUVIAN
 		{
 			UpdateWatch* watch = new UpdateWatch;
 			watch->window = BMessenger(this);
@@ -2097,6 +2135,7 @@ public:
 			else
 				delete watch;
 		}
+#endif
 
 		// the controls
 		fRecord = new FlatButton("record", "Start Recording", new BMessage(kMsgRecord), theme::kDock, theme::kAccent);
@@ -2115,6 +2154,9 @@ public:
 		fShowPreview->SetToolTip("The preview takes some processor time.");
 		fShowLog = new FlatCheck("showlog", "Show log", new BMessage(kMsgShowLog), theme::kDock);
 		fShowLog->SetValue(fStreamConfig.showLog ? B_CONTROL_ON : B_CONTROL_OFF);
+#ifdef HRECORD_VITRUVIAN
+		fAbout = new FlatButton("about", "About hRecord", new BMessage(kMsgAbout), theme::kDock);
+#endif
 		fDebug = new FlatCheck("debug", "Advanced Options", new BMessage(kMsgDebug), theme::kDock);
 		fDebug->SetValue(fStreamConfig.debug ? B_CONTROL_ON : B_CONTROL_OFF);
 		fDebug->SetToolTip("Shows the Nodes page, and the settings for offering the mix and sharing the input with other "
@@ -2132,10 +2174,16 @@ public:
 			.Add(fStreamSettings)
 			.Add(new Label("qualitytitle", "Screen quality", theme::kDock, theme::kDimText))
 			.Add(fQuality)
-			.Add(fRealtime)
+#ifndef HRECORD_VITRUVIAN
+			.Add(fRealtime)		// (PipeWire sets its own buffers; and Advanced Options only held the Media Kit's settings)
+#endif
 			.Add(fShowPreview)
 			.Add(fShowLog)
+#ifdef HRECORD_VITRUVIAN
+			.Add(fAbout)
+#else
 			.Add(fDebug)
+#endif
 			.AddGlue();
 
 		// the sources: what the video shows
@@ -2362,6 +2410,19 @@ public:
 	void MessageReceived(BMessage* message)
 	{
 		switch (message->what) {
+#ifdef HRECORD_VITRUVIAN
+			case kMsgAbout:
+			{
+				(new BAlert("About hRecord", "hRecord and hRecord Mixer\n"
+					"MIT License\n"
+					"Version " HRECORD_VERSION "\n"
+					"(c) 2026 ablyss\n\n"
+					"Records the screen and the sound of the desktop; streams live.\n"
+					"Video through the NVIDIA encoder when there is one.\n\n"
+					"Enjoy!\n\n", "Awesome!", NULL, NULL, B_WIDTH_AS_USUAL, B_INFO_ALERT))->Go(NULL);
+				break;
+			}
+#endif
 			case kMsgShowLog:
 			{
 				// the window gives back or takes the room the log has
@@ -2618,6 +2679,12 @@ public:
 				if (!fStreamAddon) {
 					// streaming needs the H.264 add-on: ask whether to fetch it
 					fStream->SetValue(B_CONTROL_OFF);
+#ifdef HRECORD_VITRUVIAN
+					(new BAlert("addon", "Streaming needs the H.264 add-on, the hrecord-stream package, which is not installed.\n\n"
+						"Install it with:\n    sudo apt install hrecord-stream\n\nThen press Stream live again.", "OK", NULL, NULL,
+						B_WIDTH_AS_USUAL, B_INFO_ALERT))->Go(NULL);
+					break;
+#endif
 					if (fAddonWindow.IsValid()) {
 						fAddonWindow.SendMessage(B_SILENT_RELAUNCH);
 						break;
@@ -2641,6 +2708,9 @@ public:
 			}
 			// fall through
 			case kMsgAddonDownload:
+#ifdef HRECORD_VITRUVIAN
+				break;
+#else
 				if (fAddonWindow.IsValid())
 					fAddonWindow.SendMessage(B_SILENT_RELAUNCH);
 				else {
@@ -2649,6 +2719,7 @@ public:
 					window->Show();
 				}
 				break;
+#endif
 			case kMsgUpdateFound:
 			{
 				// (once a run; not in the middle of a recording: a little later then)
@@ -2663,7 +2734,11 @@ public:
 					break;
 				}
 				offered = true;
+#ifdef HRECORD_VITRUVIAN
+				if (true) {
+#else
 				if (!HrecordStartUpdateHelper(version)) {
+#endif
 					BString text("A newer version of hrecord is available: ");
 					text << version;
 					SetStatus(text.String());
@@ -3457,6 +3532,9 @@ private:
 	Label*				fReleaseText;
 	FlatCheck*			fShowPreview;
 	FlatCheck*			fDebug;
+#ifdef HRECORD_VITRUVIAN
+	FlatButton*			fAbout;
+#endif
 	NodesTab*			fNodes;
 	FlatCheck*			fShowLog;
 	BView*				fLogScroll;

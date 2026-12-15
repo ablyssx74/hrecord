@@ -8,3 +8,5 @@ hrecord_tray
 hrecordUpdateHelper
 stream/hrecord_x264
 *.version.rdef
+out-vitruvian/
+*.deb

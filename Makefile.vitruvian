@@ -1,0 +1,41 @@
+# hrecord on Vitruvian (make -f Makefile.vitruvian, then ./package-vitruvian.sh). Needs the FFmpeg development packages
+# (libavformat-dev libavcodec-dev libswscale-dev libswresample-dev) and, for the streaming add-on, libx264-dev.
+VERSION := $(shell tr -d 'v \r\n' < VERSION)
+V_MAJOR := $(word 1,$(subst ., ,$(VERSION)))
+V_MINOR := $(word 2,$(subst ., ,$(VERSION)))
+V_MIDDLE := $(word 3,$(subst ., ,$(VERSION)))
+OUT := out-vitruvian
+FF := libavformat libavcodec libavutil libswscale libswresample
+CXXFLAGS = -std=c++17 -O2 -Wall -DHRECORD_VITRUVIAN -DHRECORD_VERSION=\"v$(VERSION)\" $$(pkg-config --cflags vos $(FF))
+LIBS = $$(pkg-config --libs vos $(FF)) -lbe -lroot -lpthread -ldl
+
+all: $(OUT)/hrecord $(OUT)/hrecord_mixer $(OUT)/hrecord_x264.so
+
+# the mixer window
+$(OUT)/hrecord_mixer: hrecord_gui.cpp mixer_widgets.h preview.h tray.h eq.h addon_window.h update_check.h cursor_overlay.h window_capture.h hrecord_mixer.rdef compat-vitruvian/Spinner.h VERSION
+	mkdir -p $(OUT)
+	$(CXX) $(CXXFLAGS) -I./compat-vitruvian -I. -o $@ hrecord_gui.cpp $$(pkg-config --libs vos) -lbe -ltranslation -lnetwork -lshared -lroot -lpthread
+	sed -e 's/@V_MAJOR@/$(V_MAJOR)/' -e 's/@V_MINOR@/$(V_MINOR)/' -e 's/@V_MIDDLE@/$(V_MIDDLE)/' -e 's/@VERSION@/$(VERSION)/' hrecord_mixer.rdef > $(OUT)/hrecord_mixer.rdef
+	rc -o $(OUT)/hrecord_mixer.rsrc $(OUT)/hrecord_mixer.rdef
+	xres -o $@ $(OUT)/hrecord_mixer.rsrc
+
+$(OUT)/stream.o: stream/hrecord_stream.cpp stream/hrecord_stream.h stream/hrecord_x264.h nvenc_backend.h
+	mkdir -p $(OUT)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(OUT)/hrecord.o: hrecord_vitruvian.cpp nvenc_backend.h mix_limiter.h eq.h stream/hrecord_stream.h VERSION
+	mkdir -p $(OUT)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+$(OUT)/hrecord: $(OUT)/hrecord.o $(OUT)/stream.o hrecord.rdef VERSION
+	$(CXX) -o $@ $(OUT)/hrecord.o $(OUT)/stream.o $(LIBS)
+	sed -e 's/@V_MAJOR@/$(V_MAJOR)/' -e 's/@V_MINOR@/$(V_MINOR)/' -e 's/@V_MIDDLE@/$(V_MIDDLE)/' -e 's/@VERSION@/$(VERSION)/' hrecord.rdef > $(OUT)/hrecord.rdef
+	rc -o $(OUT)/hrecord.rsrc $(OUT)/hrecord.rdef
+	xres -o $@ $(OUT)/hrecord.rsrc
+
+# the H.264 add-on of the streaming (GPL, built on x264): a plain Linux library
+$(OUT)/hrecord_x264.so: stream/hrecord_x264.c stream/hrecord_x264.h
+	mkdir -p $(OUT)
+	$(CC) -O2 -Wall -fPIC -shared -o $@ stream/hrecord_x264.c -lx264
+
+.PHONY: all

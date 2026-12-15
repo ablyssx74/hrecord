@@ -25,6 +25,13 @@ static const uint32 kMsgPreview = 'prv!';
 
 // The screen of a composited desktop, followed with app_server's screen observer (as hrecord's own capture does): only what has
 // changed is copied.
+#ifdef HRECORD_VITRUVIAN
+class ScreenFollower {
+public:
+	const uint8* Read(int32, int32) { return NULL; }
+	void Stop() {}
+};
+#else
 class ScreenFollower {
 public:
 	~ScreenFollower() { Stop(); }
@@ -93,6 +100,7 @@ private:
 	int32	fWidth = 0, fHeight = 0;
 	bool	fFailed = false;
 };
+#endif
 
 
 class Preview {
