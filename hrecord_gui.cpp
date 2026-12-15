@@ -599,7 +599,7 @@ private:
 			}
 		}
 		#ifdef HRECORD_VITRUVIAN
-		return "/system/apps/hrecord/hrecord";
+		return "/usr/lib/hrecord/hrecord";
 #else
 		return "/boot/system/bin/hrecord";
 #endif

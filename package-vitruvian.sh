@@ -3,29 +3,31 @@
 # The folders it assembles the packages in are left in /tmp.
 set -e
 cd "$(dirname "$0")"
-ver=$(tr -d 'v \r\n' < VERSION)-1
+ver=$(tr -d 'v \r\n' < VERSION)-2
 vos=$(dpkg-query -W -f='${Version}' vos)
 
 # ---- hrecord: the recorder and its mixer window ----
 root=$(mktemp -d)
 chmod 755 "$root"
-mkdir -p "$root/DEBIAN" "$root/system/apps/hrecord" "$root/usr/share/doc/hrecord" "$root/usr/bin"
-install -m 755 out-vitruvian/hrecord "$root/system/apps/hrecord/hrecord"
-install -m 755 out-vitruvian/hrecord_mixer "$root/system/apps/hrecord/hrecord_mixer"
-ln -s /system/apps/hrecord/hrecord "$root/usr/bin/hrecord"
+mkdir -p "$root/DEBIAN" "$root/system/apps" "$root/usr/lib/hrecord" "$root/usr/share/doc/hrecord" "$root/usr/bin"
+# (the mixer alone is in the apps folder, so that the dock'"'"'s drawer shows it: it lists one program for each folder there; the
+# recorder is the command line program the mixer runs)
+install -m 755 out-vitruvian/hrecord "$root/usr/lib/hrecord/hrecord"
+install -m 755 out-vitruvian/hrecord_mixer "$root/system/apps/hRecord Mixer"
+ln -s /usr/lib/hrecord/hrecord "$root/usr/bin/hrecord"
 cp LICENSE readme.md "$root/usr/share/doc/hrecord/"
 cat > "$root/DEBIAN/postinst" <<'END'
 #!/bin/sh
 # a .deb carries no file attributes, and icons and signatures are looked up in them: copied from the resources
-for f in hrecord hrecord_mixer; do
-	resattr -O -o /system/apps/hrecord/$f /system/apps/hrecord/$f || true
-	mimeset -f /system/apps/hrecord/$f || true
+for f in "/usr/lib/hrecord/hrecord" "/system/apps/hRecord Mixer"; do
+	resattr -O -o "$f" "$f" || true
+	mimeset -f "$f" || true
 done
 END
 chmod 755 "$root/DEBIAN/postinst"
 # the entry in the Deskbar's Applications menu
 mkdir -p "$root/system/data/deskbar/menu/Applications"
-ln -s /system/apps/hrecord/hrecord_mixer "$root/system/data/deskbar/menu/Applications/hRecord Mixer"
+ln -s "/system/apps/hRecord Mixer" "$root/system/data/deskbar/menu/Applications/hRecord Mixer"
 cat > "$root/DEBIAN/control" <<EOC
 Package: hrecord
 Version: $ver
