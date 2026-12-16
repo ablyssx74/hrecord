@@ -33,6 +33,7 @@ struct Options {
 	const char* preset = "p4";
 	bool fullRange = false;
 	bool globalHeader = false;	// the headers go in extradata only (a file), not in front of every key frame
+	bool bgra = false;		// the frames come as BGRA, and the card changes them to YUV itself (no work for the processor)
 };
 
 // An opened encoder, or NULL.
@@ -48,7 +49,7 @@ inline AVCodecContext* Open(const Options& o)
 	c->height = o.height;
 	c->time_base = {1, 1000000};
 	c->framerate = {o.fps, 1};
-	c->pix_fmt = AV_PIX_FMT_YUV420P;
+	c->pix_fmt = o.bgra ? AV_PIX_FMT_BGRA : AV_PIX_FMT_YUV420P;
 	c->gop_size = o.keyint > 0 ? o.keyint : o.fps * 2;
 	c->max_b_frames = 0;
 	c->colorspace = AVCOL_SPC_SMPTE170M;

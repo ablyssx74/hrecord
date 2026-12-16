@@ -13,13 +13,16 @@
  */
 
 #include <Application.h>
+#include "compat-vitruvian/WindowInfo.h"
 #include <Bitmap.h>
 #include <Screen.h>
+#include <Window.h>
 #include <OS.h>
 
 #include <dirent.h>
 #include <fcntl.h>
 #include <signal.h>
+#include <strings.h>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -275,6 +278,7 @@ void FinishAudio(AudioEncoder* enc)
 
 struct RecordingRequest {
 	bool screen = true;
+	int window = -1;			// the app_server token of the window to record (the part of the screen it covers); -1: the desktop
 	int quality = 1;
 	bool stream = false;
 	StreamSettings streamSettings;
@@ -417,8 +421,19 @@ public:
 	{
 		if (fPid > 0) {
 			kill(fPid, SIGTERM);
-			waitpid(fPid, nullptr, 0);
-			fPid = -1;
+			// (pw-cat can sit on its SIGTERM while nothing is playing: after a second it is killed, so hrecord can end)
+			for (int waited = 0; waited < 100; waited++) {
+				if (waitpid(fPid, nullptr, WNOHANG) == fPid) {
+					fPid = -1;
+					break;
+				}
+				usleep(10000);
+			}
+			if (fPid > 0) {
+				kill(fPid, SIGKILL);
+				waitpid(fPid, nullptr, 0);
+				fPid = -1;
+			}
 		}
 		if (fFile >= 0) {
 			close(fFile);
@@ -437,6 +452,7 @@ struct VideoSession {
 	AVStream* stream = nullptr;
 	AVCodecContext* codecCtx = nullptr;
 	bool nvenc = false;		// the picture goes through the graphics card's encoder (H.264); else MJPEG
+	bool bgra = false;		// ... and it is given the screen's own pixels, which the card turns into YUV (no scaling, no stream)
 	AVFrame* frame = nullptr;
 	BBitmap* bitmap = nullptr;
 	SwsContext* sws = nullptr;
@@ -447,6 +463,7 @@ struct VideoSession {
 	std::atomic<bool> stop{false};
 	int64_t startUs = 0;
 	std::atomic<long> frames{0};
+	int window = -1;		// the window being recorded: its place on the screen is followed (its size is kept)
 };
 
 int64_t NowUs()
@@ -467,6 +484,42 @@ void WritePackets(AVCodecContext* codecCtx, AVStream* stream, AVFormatContext* f
 	av_packet_free(&pkt);
 }
 
+// The part of the screen a window covers (its border and tab with it); false when it is gone or hidden.
+bool WindowRect(int token, BRect* rect)
+{
+	client_window_info* info = get_window_info(token);
+	if (info == nullptr)
+		return false;
+	const bool hidden = info->is_mini || info->show_hide_level > 0;
+	const float border = ceilf(info->border_size);
+	const float tab = ceilf(info->tab_height);
+	*rect = BRect(info->window_left - border, info->window_top - border - tab, info->window_right + border,
+		info->window_bottom + border);
+	free(info);
+	return !hidden && rect->IsValid();
+}
+
+// The token of the first normal window whose title holds this text (for "--window"); -1 when there is none.
+int FindWindow(const std::string& text)
+{
+	int32 count = 0;
+	int32* tokens = get_token_list(-1, &count);
+	if (tokens == nullptr)
+		return -1;
+	int found = -1;
+	for (int32 i = 0; i < count && found < 0; i++) {
+		client_window_info* info = get_window_info(tokens[i]);
+		if (info == nullptr)
+			continue;
+		if (info->feel == B_NORMAL_WINDOW_FEEL && info->name[0] != '\0' && strcasestr(info->name, text.c_str()) != nullptr
+				&& info->show_hide_level <= 0 && !info->is_mini)
+			found = info->server_token;
+		free(info);
+	}
+	free(tokens);
+	return found;
+}
+
 void VideoLoop(VideoSession* v, AVFormatContext* fmtCtx, bool streaming)
 {
 	BScreen screen(B_MAIN_SCREEN_ID);
@@ -483,15 +536,34 @@ void VideoLoop(VideoSession* v, AVFormatContext* fmtCtx, bool streaming)
 		if (now - next > 5 * frameUs)
 			next = now + frameUs;	// fell behind: skip ahead instead of rushing
 		BRect rect = v->frameRect;
+		if (v->window >= 0) {
+			// the window's place now, with the size it had at the start (a window that is gone or hidden keeps the last place)
+			BRect place;
+			if (WindowRect(v->window, &place)) {
+				const BRect all = screen.Frame();
+				float left = place.left, top = place.top;
+				left = std::max(all.left, std::min(left, all.right - v->width + 1));
+				top = std::max(all.top, std::min(top, all.bottom - v->height + 1));
+				rect = BRect(left, top, left + v->width - 1, top + v->height - 1);
+				v->frameRect = rect;
+			}
+		}
 		if (screen.ReadBitmap(v->bitmap, g_showCursor.load(), &rect) != B_OK) {
 			late++;
 			continue;
 		}
 		const uint8_t* source[1] = { (const uint8_t*)v->bitmap->Bits() };
 		const int stride[1] = { (int)v->bitmap->BytesPerRow() };
-		v->sws = sws_getCachedContext(v->sws, v->width, v->height, AV_PIX_FMT_BGRA, v->outWidth, v->outHeight,
-			v->nvenc ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUVJ420P, v->profile->swsFlags, nullptr, nullptr, nullptr);
-		sws_scale(v->sws, source, stride, 0, v->height, v->frame->data, v->frame->linesize);
+		if (v->bgra) {
+			// as they are: the card does the rest
+			const size_t row = (size_t)v->width * 4;
+			for (int y = 0; y < v->height; y++)
+				memcpy(v->frame->data[0] + (size_t)y * v->frame->linesize[0], source[0] + (size_t)y * stride[0], row);
+		} else {
+			v->sws = sws_getCachedContext(v->sws, v->width, v->height, AV_PIX_FMT_BGRA, v->outWidth, v->outHeight,
+				v->nvenc ? AV_PIX_FMT_YUV420P : AV_PIX_FMT_YUVJ420P, v->profile->swsFlags, nullptr, nullptr, nullptr);
+			sws_scale(v->sws, source, stride, 0, v->height, v->frame->data, v->frame->linesize);
+		}
 		v->frame->pts = NowUs() - v->startUs;
 		if (streaming && StreamActive())
 			StreamPushVideo(v->frame, v->frame->pts);
@@ -537,6 +609,16 @@ bool StartRecording(const RecordingRequest& request, bool audioOnly, VideoSessio
 			BScreen next(B_MAIN_SCREEN_ID);
 			for (int i = 0; i < 16 && next.SetToNext() == B_OK; i++)
 				frame = frame | next.Frame();
+		}
+		video->window = -1;
+		if (request.window >= 0) {
+			BRect window;
+			if (WindowRect(request.window, &window) && (window & frame).IsValid()) {
+				frame = window & frame;
+				video->window = request.window;
+				std::cout << "[i] Recording the window; what covers it is recorded too." << std::endl;
+			} else
+				std::cout << "[i] The window is not on the screen: recording the desktop." << std::endl;
 		}
 		video->frameRect = frame;
 		video->width = frame.IntegerWidth() + 1;
@@ -597,10 +679,23 @@ bool StartRecording(const RecordingRequest& request, bool audioOnly, VideoSessio
 			o.qp = request.quality <= 0 ? 32 : (request.quality == 1 ? 27 : 22);
 			o.keyint = profile.fps * 2;
 			o.globalHeader = globalHeader;
-			video->codecCtx = Nvenc::Open(o);
+			// The card can take the screen's pixels as they are and do the colour change itself. That works when nothing is
+			// made smaller and the picture is not also streamed (the stream takes YUV); else, or when the card will not, the
+			// processor does the change as before. HRECORD_NO_BGRA=1 turns it off.
+			const char* noBgra = getenv("HRECORD_NO_BGRA");
+			if (!request.stream && outWidth == video->width && outHeight == video->height
+					&& (noBgra == nullptr || noBgra[0] == 0 || noBgra[0] == '0')) {
+				o.bgra = true;
+				video->codecCtx = Nvenc::Open(o);
+				video->bgra = video->codecCtx != nullptr;
+				o.bgra = false;
+			}
+			if (video->codecCtx == nullptr)
+				video->codecCtx = Nvenc::Open(o);
 			video->nvenc = video->codecCtx != nullptr;
 			if (video->nvenc)
-				std::cout << "[i] Video: NVIDIA NVENC (H.264)." << std::endl;
+				std::cout << (video->bgra ? "[i] Video: NVIDIA NVENC (H.264), the card changes the colours."
+					: "[i] Video: NVIDIA NVENC (H.264).") << std::endl;
 		}
 		if (video->codecCtx == nullptr) {
 			const AVCodec* codec = avcodec_find_encoder(AV_CODEC_ID_MJPEG);
@@ -636,7 +731,7 @@ bool StartRecording(const RecordingRequest& request, bool audioOnly, VideoSessio
 		video->outHeight = outHeight;
 		video->profile = &profile;
 		video->frame = av_frame_alloc();
-		video->frame->format = video->nvenc ? AV_PIX_FMT_YUV420P : video->codecCtx->pix_fmt;
+		video->frame->format = video->bgra ? AV_PIX_FMT_BGRA : (video->nvenc ? AV_PIX_FMT_YUV420P : video->codecCtx->pix_fmt);
 		video->frame->width = outWidth;
 		video->frame->height = outHeight;
 		if (av_image_alloc(video->frame->data, video->frame->linesize, outWidth, outHeight, video->codecCtx->pix_fmt, 32) < 0) {
@@ -732,6 +827,7 @@ bool g_recordRequested = false, g_stopRequested = false;
 RecordingRequest g_request, g_pending;
 StreamSettings g_pendingStream;
 bool g_pendingStreamOn = false;
+int g_pendingWindow = -1;
 
 void ControlLoop()
 {
@@ -763,9 +859,12 @@ void ControlLoop()
 			g_eqGeneration++;
 		} else if (sscanf(line, "cursor %d", &v) == 1) {
 			g_showCursor = v != 0;
+		} else if (sscanf(line, "capwindow %d", &n) == 1) {
+			g_pendingWindow = n;
 		} else if (sscanf(line, "record %d %d", &n, &v) == 2) {
 			std::lock_guard<std::mutex> lock(g_requestMutex);
 			g_pending.screen = n != 0;
+			g_pending.window = g_pendingWindow;
 			g_pending.quality = v;
 			g_pending.stream = g_pendingStreamOn;
 			g_pending.streamSettings = g_pendingStream;
@@ -790,7 +889,7 @@ void ControlLoop()
 			g_quit = true;
 			return;
 		}
-		// (the commands about sources, the input hub and windows have nothing to do here: there is one source, the desktop's sound)
+		// (the commands about audio sources and the input hub have nothing to do here: there is one source, the desktop's sound)
 	}
 	g_quit = true;		// the program that started hrecord has gone
 }
@@ -858,6 +957,7 @@ int StopRunning()
 
 int main(int argc, char* argv[])
 {
+	std::string windowText;
 	bool audioOnly = false, standby = false, wantStream = false, stopRequested = false, listInputs = false;
 	int profileIndex = 1;
 	StreamSettings streamSettings;
@@ -914,7 +1014,7 @@ int main(int argc, char* argv[])
 		else if (a == "--stream-audio-bitrate" && i + 1 < argc) streamSettings.audioKbps = atoi(argv[++i]);
 		else if (a == "--stream-preset" && i + 1 < argc) streamSettings.preset = argv[++i];
 		else if (a == "--stream-keyint" && i + 1 < argc) streamSettings.keyintSeconds = atoi(argv[++i]);
-		else if (a == "--window" && i + 1 < argc) i++;
+		else if (a == "--window" && i + 1 < argc) windowText = argv[++i];
 		else if (a == "--logfps" || a == "--tiled-capture" || a == "--direct-tiled-capture" || a == "--direct-raw-capture"
 				|| a == "--raw-capture" || a == "--experimental-screen-capture" || a == "--hybrid-capture"
 				|| a == "--screen-capture-rcserver-method") {}
@@ -923,7 +1023,7 @@ int main(int argc, char* argv[])
 				"[--standby --meter --meter-ms <n> --control] [--no-limiter] [--ceiling <dB>] [--mix-gain <dB>] "
 				"[--source-gain 1=<dB>] [--stream <rtmp[s]://... | rtsp://...> | --stream-env] [--stream-bitrate <kbps>] "
 				"[--stream-audio-bitrate <kbps>] [--stream-preset <x264 preset>] [--stream-keyint <seconds>] "
-				"[--list-audio-inputs] [--detect-stream]" << std::endl;
+				"[--window <text in a window's title>] [--list-audio-inputs] [--detect-stream]" << std::endl;
 			return 0;
 		}
 	}
@@ -943,7 +1043,9 @@ int main(int argc, char* argv[])
 	for (int i = 0; i < kEqBands; i++)
 		g_eqGain[i] = 0.0f;
 
-	BApplication app("application/x-vnd.hrecord");
+	// (HRECORD_SIGNATURE: for testing a second copy beside a running one; hrecord starts once at a time)
+	const char* signature = getenv("HRECORD_SIGNATURE");
+	BApplication app(signature != nullptr && signature[0] != 0 ? signature : "application/x-vnd.hrecord");
 
 	if (g_control)
 		std::thread(ControlLoop).detach();
@@ -987,6 +1089,11 @@ int main(int argc, char* argv[])
 		RecordingRequest request;
 		request.quality = profileIndex;
 		request.screen = !audioOnly;
+		if (!windowText.empty()) {
+			request.window = FindWindow(windowText);
+			if (request.window < 0)
+				std::cout << "[i] No window has \"" << windowText << "\" in its title: recording the desktop." << std::endl;
+		}
 		request.stream = wantStream;
 		request.streamSettings = streamSettings;
 		bool started = StartRecording(request, audioOnly, &video);

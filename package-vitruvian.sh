@@ -2,24 +2,28 @@
 # Builds hrecord_<version>_amd64.deb and hrecord-stream_<version>_amd64.deb (run make -f Makefile.vitruvian first).
 # The folders it assembles the packages in are left in /tmp.
 set -e
+umask 022	# (the folders in a package must not be group-writable: dpkg would change the system's own folders to match)
 cd "$(dirname "$0")"
-ver=$(tr -d 'v \r\n' < VERSION)-2
+ver=$(tr -d 'v \r\n' < VERSION)-6
 vos=$(dpkg-query -W -f='${Version}' vos)
 
 # ---- hrecord: the recorder and its mixer window ----
 root=$(mktemp -d)
 chmod 755 "$root"
-mkdir -p "$root/DEBIAN" "$root/system/apps" "$root/usr/lib/hrecord" "$root/usr/share/doc/hrecord" "$root/usr/bin"
+mkdir -p "$root/DEBIAN" "$root/system/apps" "$root/usr/lib/hrecord" "$root/usr/share/doc/hrecord" "$root/usr/bin" \
+	"$root/system/add-ons/hrecord"
 # (the mixer alone is in the apps folder, so that the dock'"'"'s drawer shows it: it lists one program for each folder there; the
 # recorder is the command line program the mixer runs)
 install -m 755 out-vitruvian/hrecord "$root/usr/lib/hrecord/hrecord"
 install -m 755 out-vitruvian/hrecord_mixer "$root/system/apps/hRecord Mixer"
+# the mixer's item for the Deskbar's tray (the mixer looks for it in /system/add-ons/hrecord)
+install -m 755 out-vitruvian/hrecord_tray "$root/system/add-ons/hrecord/hrecord_tray"
 ln -s /usr/lib/hrecord/hrecord "$root/usr/bin/hrecord"
 cp LICENSE readme.md "$root/usr/share/doc/hrecord/"
 cat > "$root/DEBIAN/postinst" <<'END'
 #!/bin/sh
 # a .deb carries no file attributes, and icons and signatures are looked up in them: copied from the resources
-for f in "/usr/lib/hrecord/hrecord" "/system/apps/hRecord Mixer"; do
+for f in "/usr/lib/hrecord/hrecord" "/system/apps/hRecord Mixer" "/system/add-ons/hrecord/hrecord_tray"; do
 	resattr -O -o "$f" "$f" || true
 	mimeset -f "$f" || true
 done

@@ -9,7 +9,7 @@ FF := libavformat libavcodec libavutil libswscale libswresample
 CXXFLAGS = -std=c++17 -O2 -Wall -DHRECORD_VITRUVIAN -DHRECORD_VERSION=\"v$(VERSION)\" $$(pkg-config --cflags vos $(FF))
 LIBS = $$(pkg-config --libs vos $(FF)) -lbe -lroot -lpthread -ldl
 
-all: $(OUT)/hrecord $(OUT)/hrecord_mixer $(OUT)/hrecord_x264.so
+all: $(OUT)/hrecord $(OUT)/hrecord_mixer $(OUT)/hrecord_tray $(OUT)/hrecord_x264.so
 
 # the mixer window
 $(OUT)/hrecord_mixer: hrecord_gui.cpp mixer_widgets.h preview.h tray.h eq.h addon_window.h update_check.h cursor_overlay.h window_capture.h hrecord_mixer.rdef compat-vitruvian/Spinner.h VERSION
@@ -18,6 +18,15 @@ $(OUT)/hrecord_mixer: hrecord_gui.cpp mixer_widgets.h preview.h tray.h eq.h addo
 	sed -e 's/@V_MAJOR@/$(V_MAJOR)/' -e 's/@V_MINOR@/$(V_MINOR)/' -e 's/@V_MIDDLE@/$(V_MIDDLE)/' -e 's/@VERSION@/$(VERSION)/' hrecord_mixer.rdef > $(OUT)/hrecord_mixer.rdef
 	rc -o $(OUT)/hrecord_mixer.rsrc $(OUT)/hrecord_mixer.rdef
 	xres -o $@ $(OUT)/hrecord_mixer.rsrc
+
+# the mixer's item in the Deskbar's tray: a library, since the Deskbar here loads no program as an add-on (its icon is the mixer's)
+$(OUT)/hrecord_tray: tray.cpp tray.h hrecord_mixer.rdef
+	mkdir -p $(OUT)
+	$(CXX) -O2 -Wall -fPIC -shared -I./compat-vitruvian -o $@ tray.cpp $$(pkg-config --cflags --libs vos) -lbe -lroot
+	( echo 'resource app_signature "application/x-vnd.hrecord-mixer-tray";'; \
+	  sed -n '/^resource vector_icon/,$$p' hrecord_mixer.rdef ) > $(OUT)/tray.version.rdef
+	rc -o $(OUT)/tray.rsrc $(OUT)/tray.version.rdef
+	xres -o $@ $(OUT)/tray.rsrc
 
 $(OUT)/stream.o: stream/hrecord_stream.cpp stream/hrecord_stream.h stream/hrecord_x264.h nvenc_backend.h
 	mkdir -p $(OUT)

@@ -2449,30 +2449,8 @@ public:
 				ShowPage(0);
 				break;
 			case kMsgSource:
-			{
-				SourceItem* item = (SourceItem*)fSources->ItemAt(fSources->CurrentSelection());
-				if (item == NULL) {
-					SelectSource(fSelectedSource);		// something is always chosen
-					break;
-				}
-				if (fRecording || fRefreshingSources)
-					break;
-				if (item->Source() == kSourceAudioOnly && StreamWanted()) {
-					SetStatus("Streaming sends the screen: pick the desktop or a window.");
-					SelectSource(fSelectedSource);
-					break;
-				}
-				fSelectedSource = item->Source();
-				if (fSelectedSource < 0) {
-					fStreamConfig.audioOnly = fSelectedSource == kSourceAudioOnly;
-					fStreamConfig.Save();
-				}
-				fPreview.source = fSelectedSource;
-				if (fStreamConfig.preview)
-					fPreviewView->SetPicture(NULL, "");		// the old picture was of something else
-				ShowSourceName();
+				TakeSelectedSource();
 				break;
-			}
 			case kMsgSourceByName:
 			{
 				// the first source whose line holds this text
@@ -2980,6 +2958,7 @@ private:
 			return;
 		}
 		fRecordAfterReady = false;
+		TakeSelectedSource();
 		RefreshStream();
 		const bool streaming = fStream->IsEnabled() && fStream->Value() == B_CONTROL_ON;
 		if (streaming) {
@@ -3382,6 +3361,36 @@ private:
 		for (int32 i = 0; i < fSources->CountItems(); i++)
 			fSources->ItemAt(i)->SetEnabled(enable || ((SourceItem*)fSources->ItemAt(i))->Source() == fSelectedSource);
 		fSources->Invalidate();
+	}
+
+	// What the list has selected becomes the source that is recorded. (Done on the list's message, and again when a
+	// recording starts: on Vitruvian the list does not always send its message when a line is chosen, and then the line
+	// shown as chosen was not what was recorded.)
+	void TakeSelectedSource()
+	{
+		SourceItem* item = (SourceItem*)fSources->ItemAt(fSources->CurrentSelection());
+		if (item == NULL) {
+			SelectSource(fSelectedSource);		// something is always chosen
+			return;
+		}
+		if (fRecording || fRefreshingSources)
+			return;
+		if (item->Source() == fSelectedSource)
+			return;
+		if (item->Source() == kSourceAudioOnly && StreamWanted()) {
+			SetStatus("Streaming sends the screen: pick the desktop or a window.");
+			SelectSource(fSelectedSource);
+			return;
+		}
+		fSelectedSource = item->Source();
+		if (fSelectedSource < 0) {
+			fStreamConfig.audioOnly = fSelectedSource == kSourceAudioOnly;
+			fStreamConfig.Save();
+		}
+		fPreview.source = fSelectedSource;
+		if (fStreamConfig.preview)
+			fPreviewView->SetPicture(NULL, "");		// the old picture was of something else
+		ShowSourceName();
 	}
 
 	void SelectSource(int32 source)

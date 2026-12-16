@@ -824,6 +824,15 @@ public:
 
 	// (it never scrolls itself)
 	void ScrollTo(BPoint) { BListView::ScrollTo(B_ORIGIN); }
+
+	// On Vitruvian the list does not send its selection message when a line is chosen; this does, so that what is shown
+	// as chosen is what the window acts on (the same message twice does no harm).
+	void SelectionChanged()
+	{
+		BListView::SelectionChanged();
+		if (SelectionMessage() != NULL && Window() != NULL)
+			Window()->PostMessage(new BMessage(*SelectionMessage()));
+	}
 };
 
 
