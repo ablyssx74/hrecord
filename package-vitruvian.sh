@@ -4,7 +4,7 @@
 set -e
 umask 022	# (the folders in a package must not be group-writable: dpkg would change the system's own folders to match)
 cd "$(dirname "$0")"
-ver=$(tr -d 'v \r\n' < VERSION)-6
+ver=$(tr -d 'v \r\n' < VERSION)-7
 vos=$(dpkg-query -W -f='${Version}' vos)
 
 # ---- hrecord: the recorder and its mixer window ----
@@ -37,7 +37,7 @@ Package: hrecord
 Version: $ver
 Architecture: amd64
 Maintainer: ablyssx74 <noreply@users.noreply.github.com>
-Depends: vos (= $vos), libavformat61, libavcodec61, libavutil59, libswscale8, libswresample5, pipewire-bin
+Depends: vos (>= 0.7.0+git250), vos (<< 0.8~), libavformat61, libavcodec61, libavutil59, libswscale8, libswresample5, pipewire-bin
 Recommends: hrecord-stream
 Section: video
 Priority: optional
