@@ -285,7 +285,11 @@ lifecycle behavior informed how hrecord's own audio tapping was designed.
 ## On Vitruvian
 
 The `vitruvian` branch builds hrecord and hrecord_mixer for Vitruvian (`make -f Makefile.vitruvian`, then `./package-vitruvian.sh`
-for the two debs). The recorder there is `hrecord_vitruvian.cpp`: the sound of the desktop comes from PipeWire (one source),
-the screen from the main monitor (`--all-monitors` for both), and the video goes through the NVIDIA encoder (NVENC) when there is
+for the two debs). The recorder there is `hrecord_vitruvian.cpp`. While the mixer window is open (`--allaudio`), the programs
+that play to the default output are moved to an input of hrecord's own, "hrecord Mix" (`mix_bus.cpp`, PipeWire), and what the
+mix makes of them (volume, balance, equalizer, limiter) is what is played, recorded and streamed; they are one source, "Desktop
+sound". Programs that start later join, and all go back when the mixer quits. The volume keys still set the speakers' volume,
+after the mix. Without `--allaudio` (`hrecord start` on its own) the output is only listened to. The screen is taken
+from the main monitor (`--all-monitors` for both), and the video goes through the NVIDIA encoder (NVENC) when there is
 one, otherwise MJPEG for the file and the x264 add-on (package `hrecord-stream`) for the stream. There are no per-program
 channels, Nodes page, window source or tray item. `HRECORD_NO_NVENC=1` turns the NVIDIA encoder off.

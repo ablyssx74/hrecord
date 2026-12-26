@@ -5,9 +5,10 @@
  * hrecord for Vitruvian: the recorder (the engine that hrecord_mixer runs).
  *
  * On Haiku hrecord takes the sound of every playing program by rewiring the Media Kit. Vitruvian has no media server: its sound
- * is PipeWire's, and the programs are Linux programs. So here the sound of the whole desktop is what the default output plays
- * (the monitor of the default sink), read through pw-cat, and it is the one source of the mix ("Desktop sound"). Everything after
- * that is as on Haiku: its gain, balance, mute, the mix gain, the equalizer, the limiter and the meters, the Vorbis track
+ * is PipeWire's. With --allaudio (what the mixer runs) the programs that play to the default output are moved to the mix
+ * (mix_bus.cpp), so what is heard is what hrecord made of it; without it, the default output is only listened to (its monitor,
+ * read through pw-cat). Either way it is the one source of the mix ("Desktop sound"). Everything after that is as on Haiku:
+ * its gain, balance, mute, the mix gain, the equalizer, the limiter and the meters, the Vorbis track
  * beside the MJPEG picture in a Matroska file, and the stream to RTMP / RTSP. The command line, the --control commands and the
  * lines it prints are those of hrecord, so that the mixer window works with it.
  */
@@ -55,6 +56,7 @@ extern "C" {
 }
 
 #include "eq.h"
+#include "mix_bus.h"
 #include "mix_limiter.h"
 #include "nvenc_backend.h"
 #include "stream/hrecord_stream.h"
@@ -296,12 +298,14 @@ struct Recording {
 };
 Recording g_recording;
 
-// The mix is made here, one block at a time, from what pw-cat delivers.
+// The mix is made here, one block at a time.
 MixLimiter g_limiter;
 Equalizer g_equalizer;
 uint32_t g_eqMade = 0;
 
-void ProcessBlock(float* block, int frames, Recording& recording)
+// Gain, balance, mute, mix gain, equalizer, limiter and meters. Also runs on PipeWire's real time thread (see MixBus): nothing
+// in here may allocate or block.
+void MixBlock(float* block, int frames)
 {
 	// the source: gain, balance, mute
 	const float gain = g_sourceMute.load() ? 0.0f : DbToLinear(g_sourceGainDb.load());
@@ -360,7 +364,11 @@ void ProcessBlock(float* block, int frames, Recording& recording)
 	while (minGain < low && !g_meterData.minGain.compare_exchange_weak(low, minGain)) {}
 	low = g_meterData.minGainAll.load();
 	while (minGain < low && !g_meterData.minGainAll.compare_exchange_weak(low, minGain)) {}
+}
 
+// A block of the finished mix goes into the recording and the stream.
+void RecordBlock(const float* block, int frames, Recording& recording)
+{
 	if (recording.active.load()) {
 		std::lock_guard<std::mutex> lock(recording.lock);
 		if (recording.audioReady)
@@ -958,7 +966,7 @@ int StopRunning()
 int main(int argc, char* argv[])
 {
 	std::string windowText;
-	bool audioOnly = false, standby = false, wantStream = false, stopRequested = false, listInputs = false;
+	bool allAudio = false, audioOnly = false, standby = false, wantStream = false, stopRequested = false, listInputs = false;
 	int profileIndex = 1;
 	StreamSettings streamSettings;
 
@@ -979,7 +987,8 @@ int main(int argc, char* argv[])
 	for (int i = 1; i < argc; i++) {
 		const std::string a = argv[i];
 		if (a == "stop") stopRequested = true;
-		else if (a == "start" || a == "--allaudio" || a == "--realtime") {}
+		else if (a == "--allaudio") allAudio = true;
+		else if (a == "start" || a == "--realtime") {}
 		else if (a == "--audioonly" || a == "--audoonly") audioOnly = true;
 		else if (a == "--standby") standby = true;
 		else if (a == "--meter") g_meter = true;
@@ -1038,6 +1047,7 @@ int main(int argc, char* argv[])
 	av_log_set_level(AV_LOG_ERROR);
 	signal(SIGINT, SignalHandler);
 	signal(SIGTERM, SignalHandler);
+	signal(SIGHUP, SignalHandler);
 	signal(SIGPIPE, SIG_IGN);
 	g_meterData.Reset();
 	for (int i = 0; i < kEqBands; i++)
@@ -1050,12 +1060,20 @@ int main(int argc, char* argv[])
 	if (g_control)
 		std::thread(ControlLoop).detach();
 
-	DesktopSound sound;
-	if (!sound.Start()) {
-		std::cerr << "[-] Error: Could not start pw-cat to read the desktop sound (is PipeWire running?)." << std::endl;
-		return -1;
-	}
 	g_limiter.Init((float)kRate, 5.0f);
+	DesktopSound sound;
+	const bool mixing = allAudio && MixBus::Start(MixBlock);
+	if (mixing) {
+		std::cout << "[+] The programs that play go through the mix: what you hear is what the equalizer and the limiter give."
+			<< std::endl;
+	} else {
+		if (allAudio)
+			std::cerr << "[!] Warning: Could not set up the mix; what you hear stays as it is." << std::endl;
+		if (!sound.Start()) {
+			std::cerr << "[-] Error: Could not start pw-cat to read the desktop sound (is PipeWire running?)." << std::endl;
+			return -1;
+		}
+	}
 
 	VideoSession video;
 	std::thread meterThread;
@@ -1067,9 +1085,9 @@ int main(int argc, char* argv[])
 		std::vector<float> block((size_t)kBlockFrames * kChannels);
 		bool announced = false;
 		while (!g_quit.load()) {
-			if (!sound.Read(block.data(), kBlockFrames)) {
+			if (mixing ? !MixBus::Read(block.data(), kBlockFrames) : !sound.Read(block.data(), kBlockFrames)) {
 				if (!g_quit.load())
-					std::cerr << "[-] Error: The desktop sound stopped (pw-cat ended)." << std::endl;
+					std::cerr << "[-] Error: The desktop sound stopped." << std::endl;
 				g_quit = true;
 				break;
 			}
@@ -1080,7 +1098,9 @@ int main(int argc, char* argv[])
 				if (standby)
 					std::cout << "[+] Standby: every audio source is connected; recording starts on request." << std::endl;
 			}
-			ProcessBlock(block.data(), kBlockFrames, g_recording);
+			if (!mixing)
+				MixBlock(block.data(), kBlockFrames);
+			RecordBlock(block.data(), kBlockFrames, g_recording);
 		}
 	});
 
@@ -1138,6 +1158,8 @@ int main(int argc, char* argv[])
 	}
 
 	g_quit = true;
+	if (mixing)
+		MixBus::Stop();		// (the programs get their way to the output back)
 	sound.Stop();
 	audioThread.join();
 	if (meterThread.joinable())

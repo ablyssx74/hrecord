@@ -4,7 +4,7 @@
 set -e
 umask 022	# (the folders in a package must not be group-writable: dpkg would change the system's own folders to match)
 cd "$(dirname "$0")"
-ver=$(tr -d 'v \r\n' < VERSION)-7
+ver=$(tr -d 'v \r\n' < VERSION)-8
 vos=$(dpkg-query -W -f='${Version}' vos)
 
 # ---- hrecord: the recorder and its mixer window ----
@@ -37,13 +37,14 @@ Package: hrecord
 Version: $ver
 Architecture: amd64
 Maintainer: ablyssx74 <noreply@users.noreply.github.com>
-Depends: vos (>= 0.7.0+git250), vos (<< 0.8~), libavformat61, libavcodec61, libavutil59, libswscale8, libswresample5, pipewire-bin
+Depends: vos (>= 0.7.0+git250), vos (<< 0.8~), libavformat61, libavcodec61, libavutil59, libswscale8, libswresample5, libpipewire-0.3-0t64, pipewire-bin
 Recommends: hrecord-stream
 Section: video
 Priority: optional
 Description: hrecord and hrecord_mixer, a screen and sound recorder, for Vitruvian
  Records the screen (MJPEG) and the sound of the desktop (Vorbis, from PipeWire) into a Matroska file, or the sound alone. The
  mixer window has the level meters, volume, balance, mute, an equalizer, a limiter, a live preview and the Stream live button.
+ While it is open, the programs that play are heard through its mix.
 EOC
 dpkg-deb --root-owner-group --build "$root" "hrecord_${ver}_amd64.deb"
 

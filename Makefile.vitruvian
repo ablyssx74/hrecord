@@ -7,7 +7,10 @@ V_MIDDLE := $(word 3,$(subst ., ,$(VERSION)))
 OUT := out-vitruvian
 FF := libavformat libavcodec libavutil libswscale libswresample
 CXXFLAGS = -std=c++17 -O2 -Wall -DHRECORD_VITRUVIAN -DHRECORD_VERSION=\"v$(VERSION)\" $$(pkg-config --cflags vos $(FF))
-LIBS = $$(pkg-config --libs vos $(FF)) -lbe -lroot -lpthread -ldl
+# (libpipewire-0.3-dev; both can be given on the command line when its headers are somewhere else)
+PW_CFLAGS = $$(pkg-config --cflags libpipewire-0.3)
+PW_LIBS = $$(pkg-config --libs libpipewire-0.3)
+LIBS = $$(pkg-config --libs vos $(FF)) $(PW_LIBS) -lbe -lroot -lpthread -ldl
 
 all: $(OUT)/hrecord $(OUT)/hrecord_mixer $(OUT)/hrecord_tray $(OUT)/hrecord_x264.so
 
@@ -32,12 +35,17 @@ $(OUT)/stream.o: stream/hrecord_stream.cpp stream/hrecord_stream.h stream/hrecor
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(OUT)/hrecord.o: hrecord_vitruvian.cpp nvenc_backend.h mix_limiter.h eq.h stream/hrecord_stream.h VERSION
+$(OUT)/hrecord.o: hrecord_vitruvian.cpp nvenc_backend.h mix_bus.h mix_limiter.h eq.h stream/hrecord_stream.h VERSION
 	mkdir -p $(OUT)
 	$(CXX) $(CXXFLAGS) -c $< -o $@
 
-$(OUT)/hrecord: $(OUT)/hrecord.o $(OUT)/stream.o hrecord.rdef VERSION
-	$(CXX) -o $@ $(OUT)/hrecord.o $(OUT)/stream.o $(LIBS)
+# the mix's place in PipeWire
+$(OUT)/mix_bus.o: mix_bus.cpp mix_bus.h
+	mkdir -p $(OUT)
+	$(CXX) -std=c++17 -O2 -Wall $(PW_CFLAGS) -c $< -o $@
+
+$(OUT)/hrecord: $(OUT)/hrecord.o $(OUT)/mix_bus.o $(OUT)/stream.o hrecord.rdef VERSION
+	$(CXX) -o $@ $(OUT)/hrecord.o $(OUT)/mix_bus.o $(OUT)/stream.o $(LIBS)
 	sed -e 's/@V_MAJOR@/$(V_MAJOR)/' -e 's/@V_MINOR@/$(V_MINOR)/' -e 's/@V_MIDDLE@/$(V_MIDDLE)/' -e 's/@VERSION@/$(VERSION)/' hrecord.rdef > $(OUT)/hrecord.rdef
 	rc -o $(OUT)/hrecord.rsrc $(OUT)/hrecord.rdef
 	xres -o $@ $(OUT)/hrecord.rsrc
